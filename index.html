@@ -337,6 +337,8 @@
   }
   .upload-btn:hover{transform:translateY(-2px); border-color:var(--border-strong);}
   .upload-btn.selected{border-color:var(--bronze-light); box-shadow:0 0 0 2px rgba(211,180,120,.25);}
+  .mode-switch{display:flex; gap:10px; margin-top:10px;}
+  .mode-switch .upload-btn{flex:1; padding:12px; font-size:16px;}
   #uploadStatus{
     text-align:center; font-size:13px; min-height:20px; color:var(--bronze-light); margin-bottom:10px;
   }
@@ -445,9 +447,18 @@
         <img id="accessoryImagePreview" alt="" style="width:64px; height:64px; object-fit:cover; border-radius:12px;">
       </div>
       <input class="field" id="accessoryNameInput" placeholder="العنوان" style="margin-top:10px;">
-      <button class="upload-btn" id="accessoryFilePickBtn" style="width:100%; margin-top:10px;">اختر الملف</button>
-      <input type="file" id="accessoryFileInput" hidden>
-      <div id="accessoryFileNameWrap" style="display:none; margin-top:8px; text-align:center; font-size:13px; color:var(--bronze-light);"></div>
+      <div class="mode-switch" id="accessoryModeSwitch">
+        <button class="upload-btn selected" type="button" data-mode="file">رفع ملف</button>
+        <button class="upload-btn" type="button" data-mode="link">رابط تحميل فقط</button>
+      </div>
+      <div id="accessoryFileBox">
+        <button class="upload-btn" id="accessoryFilePickBtn" style="width:100%; margin-top:10px;">اختر الملف</button>
+        <input type="file" id="accessoryFileInput" hidden>
+        <div id="accessoryFileNameWrap" style="display:none; margin-top:8px; text-align:center; font-size:13px; color:var(--bronze-light);"></div>
+      </div>
+      <div id="accessoryLinkBox" style="display:none;">
+        <input class="field" id="accessoryLinkInput" placeholder="رابط التحميل" dir="ltr" style="margin-top:10px;">
+      </div>
       <button class="primary-btn" id="accessoryUploadSubmitBtn" style="margin-top:10px;">نشر</button>
       <button class="back-btn" id="accessoryUploadBack">→ رجوع</button>
     </div>
@@ -611,7 +622,7 @@ async function getList(type){
         size: data.size,
         date: (data.date && data.date.toDate) ? data.date.toDate().toISOString() : new Date().toISOString(),
         url: data.url,
-        thumbUrl: data.thumbUrl || data.url,
+        thumbUrl: data.thumbUrl || (data.size ? data.url : null),
         groupId: data.groupId || null,
         groupName: data.groupName || null
       };
@@ -681,6 +692,7 @@ async function uploadFile(file, type, onStatus, group){
 }
 
 function formatSize(bytes){
+  if(!bytes) return 'رابط';
   if(bytes < 1024) return bytes + ' B';
   if(bytes < 1024*1024) return (bytes/1024).toFixed(1) + ' KB';
   return (bytes/1024/1024).toFixed(1) + ' MB';
@@ -920,6 +932,7 @@ document.addEventListener('click', (e)=>{
 let appImageUrl = null;            // uploaded app icon url (التطبيقات المستخدمة)
 let accessoryImageUrl = null;      // uploaded accessory image url (ملحقات)
 let accessorySelectedFile = null;  // the file chosen to upload (ملحقات)
+let accessoryMode = 'file';        // 'file' أو 'link' (ملحقات)
 
 function resetUploadUI(){
   currentUploadType = null;
@@ -935,6 +948,8 @@ function resetUploadUI(){
   document.getElementById('accessoryFileInput').value = '';
   document.getElementById('accessoryFileNameWrap').style.display = 'none';
   document.getElementById('accessoryFileNameWrap').textContent = '';
+  document.getElementById('accessoryLinkInput').value = '';
+  setAccessoryMode('file');
 
   document.getElementById('appLinkArea').style.display = 'none';
   appImageUrl = null;
@@ -966,6 +981,22 @@ document.querySelectorAll('#mainUploadButtons .upload-btn').forEach(btn=>{
       document.getElementById('uploadStepSub').textContent = 'أضف صورة التطبيق (اختياري) ثم العنوان والرابط';
     }
   });
+});
+
+// STEP 2 (ملحقات): اختيار طريقة الإضافة (ملف / رابط)
+function setAccessoryMode(mode){
+  accessoryMode = mode;
+  document.getElementById('accessoryFileBox').style.display = mode === 'file' ? 'block' : 'none';
+  document.getElementById('accessoryLinkBox').style.display = mode === 'link' ? 'block' : 'none';
+  document.querySelectorAll('#accessoryModeSwitch .upload-btn').forEach(b=>{
+    b.classList.toggle('selected', b.dataset.mode === mode);
+  });
+  document.getElementById('uploadStepSub').textContent = mode === 'file'
+    ? 'أضف الصورة والعنوان ثم اختر الملف'
+    : 'أضف الصورة والعنوان ثم ضع رابط التحميل';
+}
+document.querySelectorAll('#accessoryModeSwitch .upload-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=> setAccessoryMode(btn.dataset.mode));
 });
 
 // STEP 2 (ملحقات): اختيار صورة
@@ -1021,6 +1052,34 @@ document.getElementById('accessoryUploadSubmitBtn').addEventListener('click', as
   const status = document.getElementById('uploadStatus');
   if(!name){
     alert('الرجاء كتابة العنوان أولاً');
+    return;
+  }
+  if(accessoryMode === 'link'){
+    const link = document.getElementById('accessoryLinkInput').value.trim();
+    if(!link){
+      alert('الرجاء وضع رابط التحميل قبل النشر');
+      return;
+    }
+    if(!/^https?:\/\//i.test(link)){
+      alert('الرابط يجب أن يبدأ بـ http:// أو https://');
+      return;
+    }
+    try{
+      status.textContent = 'جاري النشر...';
+      await db.collection(SITE_ID + '_video').add({
+        name: name,
+        size: 0,
+        date: firebase.firestore.FieldValue.serverTimestamp(),
+        url: link,
+        thumbUrl: accessoryImageUrl || null
+      });
+      status.textContent = `تم نشر "${name}" ضمن ملحقات بنجاح`;
+      await refreshCounts();
+      setTimeout(()=>{ resetUploadUI(); showView('home'); status.textContent=''; }, 900);
+    }catch(err){
+      console.error(err);
+      status.textContent = 'حدث خطأ أثناء النشر، حاول مرة أخرى';
+    }
     return;
   }
   if(!accessorySelectedFile){
